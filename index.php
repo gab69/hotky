@@ -23,7 +23,7 @@ define('DB_PASS', '');
 define('BASE_URL', '');
 define('UPLOAD_DIR', __DIR__ . '/uploads/');
 define('UPLOAD_URL', rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'])), '/') . '/uploads/');
-define('SITE_NAME', 'ServiciosWeb');
+define('SITE_NAME', 'Milky Services');
 define('ITEMS_PER_PAGE', 10);
 
 // ==================== FUNCIONES BD ====================
@@ -49,6 +49,11 @@ function getDB() {
 }
 
 // ==================== INSTALACIÓN AUTOMÁTICA ====================
+// CORREGIDO: ya NO se hace DROP TABLE en cada carga de página.
+// Antes esto borraba "servicios" e "imagenes_servicio" en cada
+// request (incluso justo después de publicar), por eso los
+// anuncios "desaparecían". Ahora solo se crean las tablas si
+// no existen, sin tocar los datos ya guardados.
 function instalarBD() {
     try {
         $pdo = new PDO("mysql:host=" . DB_HOST, DB_USER, DB_PASS);
@@ -71,33 +76,24 @@ function instalarBD() {
         ");
         
         $pdo->exec("
-            CREATE TABLE IF NOT EXISTS categorias (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                nombre VARCHAR(100) NOT NULL,
-                icono VARCHAR(50),
-                INDEX idx_nombre (nombre)
-            )
-        ");
-        
-        $pdo->exec("
             CREATE TABLE IF NOT EXISTS servicios (
                 id INT AUTO_INCREMENT PRIMARY KEY,
                 usuario_id INT NOT NULL,
-                categoria_id INT NOT NULL,
                 titulo VARCHAR(200) NOT NULL,
                 descripcion TEXT NOT NULL,
                 precio DECIMAL(10,2) NOT NULL,
-                estado ENUM('nuevo','usado') DEFAULT 'nuevo',
                 moneda VARCHAR(3) DEFAULT 'PEN',
                 imagen_principal VARCHAR(255),
-                ubicacion VARCHAR(255) NOT NULL,
+                departamento VARCHAR(100) NOT NULL,
+                provincia VARCHAR(100) NOT NULL,
+                distrito VARCHAR(100) NOT NULL,
+                tiempo_publicacion VARCHAR(50) NOT NULL,
                 destacado BOOLEAN DEFAULT FALSE,
                 visitas INT DEFAULT 0,
                 fecha_publicacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                fecha_expiracion DATETIME,
                 FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE,
-                FOREIGN KEY (categoria_id) REFERENCES categorias(id) ON DELETE CASCADE,
                 INDEX idx_usuario (usuario_id),
-                INDEX idx_categoria (categoria_id),
                 INDEX idx_fecha (fecha_publicacion DESC)
             )
         ");
@@ -112,37 +108,6 @@ function instalarBD() {
                 INDEX idx_servicio (servicio_id)
             )
         ");
-        
-        $pdo->exec("
-            CREATE TABLE IF NOT EXISTS favoritos (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                usuario_id INT NOT NULL,
-                servicio_id INT NOT NULL,
-                fecha_agregado TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE,
-                FOREIGN KEY (servicio_id) REFERENCES servicios(id) ON DELETE CASCADE,
-                UNIQUE KEY unique_favorito (usuario_id, servicio_id),
-                INDEX idx_usuario_servicio (usuario_id, servicio_id)
-            )
-        ");
-        
-        $categorias = [
-            ['Limpieza', 'bi-brush'],
-            ['Mantenimiento', 'bi-tools'],
-            ['Jardinería', 'bi-flower1'],
-            ['Construcción', 'bi-building'],
-            ['Electricidad', 'bi-lightning'],
-            ['Plomería', 'bi-droplet'],
-            ['Pintura', 'bi-palette'],
-            ['Cocina', 'bi-egg-fried'],
-            ['Cuidado personal', 'bi-person-hearts'],
-            ['Otros', 'bi-grid']
-        ];
-        
-        $stmt = $pdo->prepare("INSERT IGNORE INTO categorias (nombre, icono) VALUES (?, ?)");
-        foreach ($categorias as $cat) {
-            $stmt->execute([$cat[0], $cat[1]]);
-        }
         
         return true;
     } catch(PDOException $e) {
@@ -168,6 +133,105 @@ function timeAgo($timestamp) {
     if ($diff < 86400) return 'Hace ' . floor($diff/3600) . ' horas';
     if ($diff < 604800) return 'Hace ' . floor($diff/86400) . ' días';
     return date('d/m/Y', strtotime($timestamp));
+}
+
+function getTiempoPublicacionOptions() {
+    return [
+        '1 dia' => '1 dia',
+        '2 dias' => '2 dias',
+        '3 dias' => '3 dias',
+        '4 dias' => '4 dias',
+        '5 dias' => '5 dias',
+        '6 dias' => '6 dias',
+        '1 semana' => '1 semana'
+    ];
+}
+
+function calcularFechaExpiracion($tiempo) {
+    $ahora = time();
+    switch($tiempo) {
+        case '1 dia': $segundos = 86400; break;
+        case '2 dias': $segundos = 172800; break;
+        case '3 dias': $segundos = 259200; break;
+        case '4 dias': $segundos = 345600; break;
+        case '5 dias': $segundos = 432000; break;
+        case '6 dias': $segundos = 518400; break;
+        case '1 semana': $segundos = 604800; break;
+        default: $segundos = 604800; break;
+    }
+    return date('Y-m-d H:i:s', $ahora + $segundos);
+}
+
+function getDepartamentos() {
+    return [
+        'Amazonas', 'Áncash', 'Apurímac', 'Arequipa', 'Ayacucho', 'Cajamarca',
+        'Callao', 'Cusco', 'Huancavelica', 'Huánuco', 'Ica', 'Junín',
+        'La Libertad', 'Lambayeque', 'Lima', 'Loreto', 'Madre de Dios',
+        'Moquegua', 'Pasco', 'Piura', 'Puno', 'San Martín',
+        'Tacna', 'Tumbes', 'Ucayali'
+    ];
+}
+
+function getProvinciasPorDepartamento($departamento) {
+    $provincias = [
+        'Lima' => ['Lima', 'Barranca', 'Cajatambo', 'Canta', 'Cañete', 'Huaral', 'Huarochirí', 'Huaura', 'Oyón', 'Yauyos'],
+        'Callao' => ['Callao'],
+        'Arequipa' => ['Arequipa', 'Camaná', 'Caravelí', 'Castilla', 'Caylloma', 'Condesuyos', 'Islay', 'La Unión'],
+        'Cusco' => ['Cusco', 'Acomayo', 'Anta', 'Calca', 'Canas', 'Canchis', 'Chumbivilcas', 'Espinar', 'La Convención', 'Paruro', 'Paucartambo', 'Quispicanchi', 'Urubamba'],
+        'La Libertad' => ['Trujillo', 'Ascope', 'Bolívar', 'Chepén', 'Gran Chimú', 'Julcán', 'Otuzco', 'Pacasmayo', 'Pataz', 'Sánchez Carrión', 'Santiago de Chuco', 'Virú'],
+        'Lambayeque' => ['Chiclayo', 'Ferreñafe', 'Lambayeque'],
+        'Piura' => ['Piura', 'Ayabaca', 'Huancabamba', 'Morropón', 'Paita', 'Sullana', 'Talara', 'Sechura'],
+        'Cajamarca' => ['Cajamarca', 'Cajabamba', 'Celendín', 'Chota', 'Contumazá', 'Cutervo', 'Hualgayoc', 'Jaén', 'San Ignacio', 'San Marcos', 'San Miguel', 'San Pablo', 'Santa Cruz'],
+        'Ica' => ['Ica', 'Chincha', 'Nazca', 'Palpa', 'Pisco'],
+        'Junín' => ['Huancayo', 'Chanchamayo', 'Chupaca', 'Concepción', 'Jauja', 'Junín', 'Satipo', 'Tarma', 'Yauli'],
+        'San Martín' => ['Moyobamba', 'Bellavista', 'El Dorado', 'Huallaga', 'Lamas', 'Mariscal Cáceres', 'Picota', 'Rioja', 'San Martín', 'Tocache'],
+        'Ucayali' => ['Coronel Portillo', 'Atalaya', 'Padre Abad', 'Purus']
+    ];
+    return $provincias[$departamento] ?? [];
+}
+
+function getDistritosPorProvincia($departamento, $provincia) {
+    $distritos = [
+        'Lima' => [
+            'Lima' => ['Miraflores', 'San Isidro', 'San Borja', 'Surco', 'La Molina', 'Magdalena', 'Pueblo Libre', 'San Miguel', 'Jesus Maria', 'Lince', 'Breña', 'Rimac', 'Cercado de Lima', 'San Juan de Lurigancho', 'Ate', 'Santa Anita', 'Los Olivos', 'Independencia', 'Comas', 'Carabayllo', 'Puente Piedra', 'Villa El Salvador', 'Villa Maria del Triunfo', 'San Juan de Miraflores', 'Barranco', 'Chorrillos'],
+            'Barranca' => ['Barranca', 'Paramonga', 'Pativilca', 'Supe', 'Supe Puerto'],
+            'Cañete' => ['San Vicente de Cañete', 'Asia', 'Calango', 'Cerro Azul', 'Chilca', 'Coayllo', 'Imperial', 'Lunahuaná', 'Mala', 'Nuevo Imperial', 'Pacarán', 'Quilmaná', 'San Antonio', 'San Luis', 'Santa Cruz de Flores', 'Zúñiga']
+        ],
+        'Callao' => [
+            'Callao' => ['Callao', 'Bellavista', 'Carmen de la Legua', 'La Perla', 'La Punta', 'Ventanilla', 'Mi Perú']
+        ],
+        'Arequipa' => [
+            'Arequipa' => ['Arequipa', 'Alto Selva Alegre', 'Cayma', 'Cerro Colorado', 'Characato', 'Chiguata', 'Jacobo Hunter', 'José Luis Bustamante', 'La Joya', 'Mariano Melgar', 'Miraflores', 'Mollebaya', 'Paucarpata', 'Pocsi', 'Polobaya', 'Quequeña', 'Sabandía', 'Sachaca', 'San Juan de Siguas', 'San Juan de Tarucani', 'Santa Isabel de Siguas', 'Santa Rita de Siguas', 'Socabaya', 'Tiabaya', 'Uchumayo', 'Vitor', 'Yanahuara', 'Yarabamba', 'Yura']
+        ],
+        'Cusco' => [
+            'Cusco' => ['Cusco', 'San Jerónimo', 'San Sebastián', 'Santiago', 'Saylla', 'Wanchaq']
+        ],
+        'La Libertad' => [
+            'Trujillo' => ['Trujillo', 'El Porvenir', 'Florencia de Mora', 'Huanchaco', 'La Esperanza', 'Laredo', 'Moche', 'Poroto', 'Salaverry', 'Simbal', 'Víctor Larco Herrera']
+        ],
+        'Lambayeque' => [
+            'Chiclayo' => ['Chiclayo', 'Chongoyape', 'Eten', 'Eten Puerto', 'José Leonardo Ortiz', 'La Victoria', 'Lagunas', 'Monsefú', 'Nueva Arica', 'Oyotún', 'Picsi', 'Pimentel', 'Reque', 'Santa Rosa', 'Saña', 'Cayalti', 'Patapo', 'Pomalca', 'Pucalá', 'Tumán']
+        ],
+        'Piura' => [
+            'Piura' => ['Piura', 'Castilla', 'Catacaos', 'Cura Mori', 'El Tallán', 'La Arena', 'La Unión', 'Las Lomas', 'Tambo Grande', 'Vea']
+        ],
+        'Cajamarca' => [
+            'Cajamarca' => ['Cajamarca', 'Asunción', 'Chetilla', 'Cospán', 'Encañada', 'Jesús', 'Llacanora', 'Los Baños del Inca', 'Magdalena', 'Matará', 'Namora', 'San Juan de Cutervo', 'San Marcos']
+        ],
+        'Ica' => [
+            'Ica' => ['Ica', 'La Tinguiña', 'Los Aquijes', 'Ocucaje', 'Pachacutec', 'Parcona', 'Pueblo Nuevo', 'Salas', 'San José de los Molinos', 'San Juan Bautista', 'Santiago', 'Subtanjalla', 'Tate', 'Yauca del Rosario']
+        ],
+        'Junín' => [
+            'Huancayo' => ['Huancayo', 'Carhuacallanga', 'Chacapampa', 'Chicche', 'Chilca', 'Chongos Alto', 'Chupuro', 'Colca', 'Cullhuas', 'El Tambo', 'Huacrapuquio', 'Hualhuas', 'Huancan', 'Huasicancha', 'Huayucachi', 'Ingenio', 'Pariahuanca', 'Pilcomayo', 'Pucara', 'Quichuay', 'Quilcas', 'San Agustín', 'San Jerónimo de Tunan', 'San Pedro de Saño', 'Santo Domingo de Acobamba', 'Sapallanga', 'Sicaya', 'Viques']
+        ],
+        'San Martín' => [
+            'Moyobamba' => ['Moyobamba', 'Calzada', 'Habana', 'Jepelacio', 'Soritor', 'Yantaló']
+        ],
+        'Ucayali' => [
+            'Coronel Portillo' => ['Callería', 'Campoverde', 'Iparía', 'Manantay', 'Masisea', 'Nueva Requena', 'Yarinacocha']
+        ]
+    ];
+    return $distritos[$departamento][$provincia] ?? [];
 }
 
 // ==================== MODELOS ====================
@@ -211,14 +275,26 @@ class User {
         return $stmt->execute($params);
     }
     
+    public static function updatePassword($id, $password) {
+        $pdo = getDB();
+        $hash = password_hash($password, PASSWORD_DEFAULT);
+        $stmt = $pdo->prepare("UPDATE usuarios SET password_hash = ? WHERE id = ?");
+        return $stmt->execute([$hash, $id]);
+    }
+    
+    public static function updateEmail($id, $email) {
+        $pdo = getDB();
+        $stmt = $pdo->prepare("UPDATE usuarios SET email = ? WHERE id = ?");
+        return $stmt->execute([$email, $id]);
+    }
+    
     public static function getStats($id) {
         $pdo = getDB();
         $stmt = $pdo->prepare("
             SELECT 
-                (SELECT COUNT(*) FROM servicios WHERE usuario_id = ?) as total_servicios,
-                (SELECT COUNT(*) FROM favoritos WHERE usuario_id = ?) as total_favoritos
+                (SELECT COUNT(*) FROM servicios WHERE usuario_id = ?) as total_servicios
         ");
-        $stmt->execute([$id, $id]);
+        $stmt->execute([$id]);
         return $stmt->fetch();
     }
 }
@@ -227,18 +303,20 @@ class Servicio {
     public static function create($data) {
         $pdo = getDB();
         $stmt = $pdo->prepare("
-            INSERT INTO servicios (usuario_id, categoria_id, titulo, descripcion, precio, estado, imagen_principal, ubicacion) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO servicios (usuario_id, titulo, descripcion, precio, imagen_principal, departamento, provincia, distrito, tiempo_publicacion, fecha_expiracion) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         return $stmt->execute([
             $data['usuario_id'], 
-            $data['categoria_id'], 
             $data['titulo'],
             $data['descripcion'], 
             $data['precio'], 
-            $data['estado'], 
             $data['imagen_principal'],
-            $data['ubicacion']
+            $data['departamento'],
+            $data['provincia'],
+            $data['distrito'],
+            $data['tiempo_publicacion'],
+            $data['fecha_expiracion']
         ]);
     }
     
@@ -258,19 +336,18 @@ class Servicio {
     public static function getAll($limit = 10, $offset = 0, $buscar = null) {
         $pdo = getDB();
         $sql = "
-            SELECT s.*, u.nombre as vendedor, u.avatar, u.telefono as vendedor_telefono, 
-                   c.nombre as categoria, c.icono,
-                   (SELECT COUNT(*) FROM favoritos WHERE servicio_id = s.id) as favoritos_count,
+            SELECT s.*, u.nombre as vendedor, u.avatar, u.telefono as vendedor_telefono,
                    (SELECT COUNT(*) FROM imagenes_servicio WHERE servicio_id = s.id) as imagenes_count
             FROM servicios s 
             JOIN usuarios u ON s.usuario_id = u.id 
-            JOIN categorias c ON s.categoria_id = c.id 
-            WHERE 1=1
+            WHERE (s.fecha_expiracion IS NULL OR s.fecha_expiracion > NOW())
         ";
         $params = [];
         
         if ($buscar) {
-            $sql .= " AND (s.titulo LIKE ? OR s.descripcion LIKE ? OR s.ubicacion LIKE ? OR u.nombre LIKE ?)";
+            $sql .= " AND (s.titulo LIKE ? OR s.descripcion LIKE ? OR s.departamento LIKE ? OR s.provincia LIKE ? OR s.distrito LIKE ? OR u.nombre LIKE ?)";
+            $params[] = "%$buscar%";
+            $params[] = "%$buscar%";
             $params[] = "%$buscar%";
             $params[] = "%$buscar%";
             $params[] = "%$buscar%";
@@ -288,11 +365,13 @@ class Servicio {
     
     public static function countAll($buscar = null) {
         $pdo = getDB();
-        $sql = "SELECT COUNT(*) FROM servicios s JOIN usuarios u ON s.usuario_id = u.id WHERE 1=1";
+        $sql = "SELECT COUNT(*) FROM servicios s JOIN usuarios u ON s.usuario_id = u.id WHERE (s.fecha_expiracion IS NULL OR s.fecha_expiracion > NOW())";
         $params = [];
         
         if ($buscar) {
-            $sql .= " AND (s.titulo LIKE ? OR s.descripcion LIKE ? OR s.ubicacion LIKE ? OR u.nombre LIKE ?)";
+            $sql .= " AND (s.titulo LIKE ? OR s.descripcion LIKE ? OR s.departamento LIKE ? OR s.provincia LIKE ? OR s.distrito LIKE ? OR u.nombre LIKE ?)";
+            $params[] = "%$buscar%";
+            $params[] = "%$buscar%";
             $params[] = "%$buscar%";
             $params[] = "%$buscar%";
             $params[] = "%$buscar%";
@@ -308,12 +387,9 @@ class Servicio {
         $pdo = getDB();
         $stmt = $pdo->prepare("
             SELECT s.*, u.nombre as vendedor, u.telefono as vendedor_telefono, u.email, u.avatar,
-                   c.nombre as categoria, c.icono,
-                   (SELECT COUNT(*) FROM favoritos WHERE servicio_id = s.id) as favoritos_count,
                    (SELECT COUNT(*) FROM imagenes_servicio WHERE servicio_id = s.id) as imagenes_count
             FROM servicios s 
             JOIN usuarios u ON s.usuario_id = u.id 
-            JOIN categorias c ON s.categoria_id = c.id 
             WHERE s.id = ?
         ");
         $stmt->execute([$id]);
@@ -329,9 +405,8 @@ class Servicio {
     public static function getByUser($usuario_id) {
         $pdo = getDB();
         $stmt = $pdo->prepare("
-            SELECT s.*, c.nombre as categoria 
+            SELECT s.*
             FROM servicios s 
-            JOIN categorias c ON s.categoria_id = c.id 
             WHERE s.usuario_id = ? 
             ORDER BY s.fecha_publicacion DESC
         ");
@@ -343,17 +418,19 @@ class Servicio {
         $pdo = getDB();
         $stmt = $pdo->prepare("
             UPDATE servicios 
-            SET titulo=?, descripcion=?, precio=?, categoria_id=?, estado=?, imagen_principal=?, ubicacion=? 
+            SET titulo=?, descripcion=?, precio=?, imagen_principal=?, departamento=?, provincia=?, distrito=?, tiempo_publicacion=?, fecha_expiracion=? 
             WHERE id=? AND usuario_id=?
         ");
         return $stmt->execute([
             $data['titulo'], 
             $data['descripcion'], 
             $data['precio'],
-            $data['categoria_id'], 
-            $data['estado'], 
             $data['imagen_principal'],
-            $data['ubicacion'],
+            $data['departamento'],
+            $data['provincia'],
+            $data['distrito'],
+            $data['tiempo_publicacion'],
+            $data['fecha_expiracion'],
             $id, 
             $data['usuario_id']
         ]);
@@ -365,20 +442,13 @@ class Servicio {
         return $stmt->execute([$id, $usuario_id]);
     }
     
-    public static function getCategorias() {
-        $pdo = getDB();
-        $stmt = $pdo->query("SELECT * FROM categorias ORDER BY nombre");
-        return $stmt->fetchAll();
-    }
-    
     public static function getRecientes($limit = 4, $excluir_id = null) {
         $pdo = getDB();
         $sql = "
-            SELECT s.*, u.nombre as vendedor, c.nombre as categoria 
+            SELECT s.*, u.nombre as vendedor
             FROM servicios s 
             JOIN usuarios u ON s.usuario_id = u.id 
-            JOIN categorias c ON s.categoria_id = c.id 
-            WHERE 1=1
+            WHERE (s.fecha_expiracion IS NULL OR s.fecha_expiracion > NOW())
         ";
         $params = [];
         
@@ -398,53 +468,14 @@ class Servicio {
     public static function getDestacados($limit = 4) {
         $pdo = getDB();
         $stmt = $pdo->prepare("
-            SELECT s.*, u.nombre as vendedor, c.nombre as categoria 
+            SELECT s.*, u.nombre as vendedor
             FROM servicios s 
             JOIN usuarios u ON s.usuario_id = u.id 
-            JOIN categorias c ON s.categoria_id = c.id 
-            WHERE s.destacado = TRUE 
+            WHERE s.destacado = TRUE AND (s.fecha_expiracion IS NULL OR s.fecha_expiracion > NOW())
             ORDER BY s.fecha_publicacion DESC 
             LIMIT ?
         ");
         $stmt->execute([$limit]);
-        return $stmt->fetchAll();
-    }
-}
-
-class Favorito {
-    public static function toggle($usuario_id, $servicio_id) {
-        $pdo = getDB();
-        $stmt = $pdo->prepare("SELECT id FROM favoritos WHERE usuario_id = ? AND servicio_id = ?");
-        $stmt->execute([$usuario_id, $servicio_id]);
-        
-        if ($stmt->fetch()) {
-            $stmt = $pdo->prepare("DELETE FROM favoritos WHERE usuario_id = ? AND servicio_id = ?");
-            return $stmt->execute([$usuario_id, $servicio_id]) ? 'removed' : false;
-        } else {
-            $stmt = $pdo->prepare("INSERT INTO favoritos (usuario_id, servicio_id) VALUES (?, ?)");
-            return $stmt->execute([$usuario_id, $servicio_id]) ? 'added' : false;
-        }
-    }
-    
-    public static function isFavorito($usuario_id, $servicio_id) {
-        $pdo = getDB();
-        $stmt = $pdo->prepare("SELECT id FROM favoritos WHERE usuario_id = ? AND servicio_id = ?");
-        $stmt->execute([$usuario_id, $servicio_id]);
-        return $stmt->fetch() ? true : false;
-    }
-    
-    public static function getByUser($usuario_id) {
-        $pdo = getDB();
-        $stmt = $pdo->prepare("
-            SELECT s.*, u.nombre as vendedor, c.nombre as categoria 
-            FROM favoritos f 
-            JOIN servicios s ON f.servicio_id = s.id 
-            JOIN usuarios u ON s.usuario_id = u.id 
-            JOIN categorias c ON s.categoria_id = c.id 
-            WHERE f.usuario_id = ? 
-            ORDER BY f.fecha_agregado DESC
-        ");
-        $stmt->execute([$usuario_id]);
         return $stmt->fetchAll();
     }
 }
@@ -744,7 +775,7 @@ function mostrarHeader($titulo = 'Inicio') {
                 font-size: 0.8rem;
                 color: #6c757d;
                 display: -webkit-box;
-                -webkit-line-clamp: 2;
+                -webkit-line-clamp: 4;
                 -webkit-box-orient: vertical;
                 overflow: hidden;
                 margin-bottom: 0.25rem;
@@ -762,30 +793,13 @@ function mostrarHeader($titulo = 'Inicio') {
                 margin-top: 0.2rem;
             }
             
-            .service-card .card-body-col .service-meta .badge-category {
-                background: var(--primary-soft);
-                color: var(--primary-color);
-                padding: 1px 10px;
-                border-radius: 50px;
-                font-weight: 500;
-                font-size: 0.65rem;
-            }
-            
-            .service-card .card-body-col .service-meta .badge-status {
+            .service-card .card-body-col .service-meta .badge-expiracion {
+                background: #fff3cd;
+                color: #856404;
                 padding: 1px 10px;
                 border-radius: 50px;
                 font-weight: 500;
                 font-size: 0.6rem;
-            }
-            
-            .service-card .card-body-col .service-meta .badge-status.nuevo {
-                background: #d4edda;
-                color: #155724;
-            }
-            
-            .service-card .card-body-col .service-meta .badge-status.usado {
-                background: #fff3cd;
-                color: #856404;
             }
             
             .service-card .card-body-col .service-meta .meta-item {
@@ -803,75 +817,60 @@ function mostrarHeader($titulo = 'Inicio') {
                 border-top: 1px solid #f1f3f5;
             }
             
-            .service-card .card-body-col .service-footer .user-info {
-                display: flex;
-                align-items: center;
-                gap: 6px;
-                font-size: 0.7rem;
-                color: #495057;
-            }
-            
-            .service-card .card-body-col .service-footer .user-info img {
-                width: 22px;
-                height: 22px;
-                border-radius: 50%;
-                object-fit: cover;
-                border: 1px solid var(--primary-light);
-            }
-            
-            .service-card .card-body-col .service-footer .user-info i {
-                font-size: 1.1rem;
-                color: #adb5bd;
-            }
-            
             .service-card .card-body-col .service-footer .action-buttons {
                 display: flex;
-                gap: 4px;
+                gap: 6px;
+                width: 100%;
+                justify-content: flex-end;
             }
             
-            .service-card .card-body-col .service-footer .action-buttons .btn-icon {
-                width: 28px;
-                height: 28px;
-                border-radius: 50%;
+            .service-card .card-body-col .service-footer .action-buttons .btn-action {
+                padding: 6px 14px;
+                border-radius: 50px;
                 border: none;
+                font-size: 0.75rem;
+                font-weight: 600;
+                transition: all 0.2s;
+                text-decoration: none;
                 display: inline-flex;
                 align-items: center;
-                justify-content: center;
-                font-size: 0.7rem;
-                transition: all 0.2s;
-                background: #f1f3f5;
-                color: #495057;
-                text-decoration: none;
+                gap: 4px;
                 cursor: pointer;
             }
             
-            .service-card .card-body-col .service-footer .action-buttons .btn-icon:hover {
-                background: var(--primary-color);
-                color: white;
+            .service-card .card-body-col .service-footer .action-buttons .btn-action i {
+                font-size: 0.85rem;
+            }
+            
+            .service-card .card-body-col .service-footer .action-buttons .btn-action:hover {
                 transform: scale(1.05);
             }
             
-            .service-card .card-body-col .service-footer .action-buttons .btn-icon.whatsapp {
+            .service-card .card-body-col .service-footer .action-buttons .btn-whatsapp {
                 background: #25D366;
                 color: white;
             }
             
-            .service-card .card-body-col .service-footer .action-buttons .btn-icon.whatsapp:hover {
+            .service-card .card-body-col .service-footer .action-buttons .btn-whatsapp:hover {
                 background: #1da851;
             }
             
-            .service-card .card-body-col .service-footer .action-buttons .btn-icon.phone {
+            .service-card .card-body-col .service-footer .action-buttons .btn-phone {
                 background: #4CAF50;
                 color: white;
             }
             
-            .service-card .card-body-col .service-footer .action-buttons .btn-icon.phone:hover {
+            .service-card .card-body-col .service-footer .action-buttons .btn-phone:hover {
                 background: #388E3C;
             }
             
-            .service-card .card-body-col .service-footer .action-buttons .btn-icon.favorito-active {
-                background: var(--primary-color);
+            .service-card .card-body-col .service-footer .action-buttons .btn-detail {
+                background: var(--primary-gradient);
                 color: white;
+            }
+            
+            .service-card .card-body-col .service-footer .action-buttons .btn-detail:hover {
+                box-shadow: 0 2px 12px rgba(232, 67, 122, 0.30);
             }
             
             .service-card .badge-destacado {
@@ -932,6 +931,7 @@ function mostrarHeader($titulo = 'Inicio') {
                 transform: translateY(-50%);
                 opacity: 0.6;
                 transition: all 0.3s;
+                z-index: 3;
             }
             
             .card-carousel .carousel-control-prev {
@@ -957,6 +957,7 @@ function mostrarHeader($titulo = 'Inicio') {
             .card-carousel .carousel-indicators {
                 bottom: 3px;
                 margin: 0;
+                z-index: 3;
             }
             
             .card-carousel .carousel-indicators button {
@@ -992,6 +993,11 @@ function mostrarHeader($titulo = 'Inicio') {
                 .navbar-brand {
                     font-size: 1.2rem;
                 }
+                
+                .service-card .card-body-col .service-footer .action-buttons .btn-action {
+                    padding: 4px 10px;
+                    font-size: 0.65rem;
+                }
             }
             
             @media (max-width: 576px) {
@@ -1009,7 +1015,7 @@ function mostrarHeader($titulo = 'Inicio') {
                 
                 .service-card .card-body-col .descripcion-corta {
                     font-size: 0.7rem;
-                    -webkit-line-clamp: 1;
+                    -webkit-line-clamp: 3;
                 }
             }
             
@@ -1203,11 +1209,6 @@ function mostrarHeader($titulo = 'Inicio') {
                 <div class="collapse navbar-collapse" id="navbarNav">
                     <ul class="navbar-nav ms-auto align-items-center gap-2">
                         <?php if ($userName): ?>
-                            <li class="nav-item">
-                                <a class="nav-link" href="<?= url('favoritos') ?>">
-                                    <i class="bi bi-heart fs-5"></i>
-                                </a>
-                            </li>
                             <li class="nav-item dropdown">
                                 <a class="nav-link dropdown-toggle d-flex align-items-center" href="#" 
                                    id="navbarDropdown" role="button" data-bs-toggle="dropdown">
@@ -1228,8 +1229,8 @@ function mostrarHeader($titulo = 'Inicio') {
                                     <li><a class="dropdown-item" href="<?= url('mis-servicios') ?>">
                                         <i class="bi bi-list-ul"></i> Mis servicios
                                     </a></li>
-                                    <li><a class="dropdown-item" href="<?= url('favoritos') ?>">
-                                        <i class="bi bi-heart"></i> Favoritos
+                                    <li><a class="dropdown-item" href="<?= url('configuracion') ?>">
+                                        <i class="bi bi-gear"></i> Configuración
                                     </a></li>
                                     <li><hr class="dropdown-divider"></li>
                                     <li><a class="dropdown-item text-danger" href="<?= url('logout') ?>">
@@ -1292,7 +1293,7 @@ function mostrarFooter() {
                     <div class="col-md-4 mb-3">
                         <h6 class="fw-bold">Contacto</h6>
                         <p class="text-muted small">
-                            <i class="bi bi-envelope"></i> info@serviciosweb.com<br>
+                            <i class="bi bi-envelope"></i> info@milky.com<br>
                             <i class="bi bi-phone"></i> +51 999 999 999<br>
                             <i class="bi bi-clock"></i> Lunes a Viernes 9:00 - 18:00
                         </p>
@@ -1308,45 +1309,75 @@ function mostrarFooter() {
         <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
         <script>
             document.addEventListener('DOMContentLoaded', function() {
-                setTimeout(function() {
-                    document.querySelectorAll('.alert').forEach(function(el) {
-                        el.classList.add('fade');
-                        setTimeout(function() { 
-                            if (el.parentNode) el.remove(); 
-                        }, 300);
+                // Auto-carrusel solo en el detalle
+                var detalleCarousel = document.getElementById('carouselDetalle');
+                if (detalleCarousel) {
+                    new bootstrap.Carousel(detalleCarousel, {
+                        interval: 2500,
+                        wrap: true,
+                        ride: 'carousel'
                     });
-                }, 5000);
+                }
                 
+                // Carruseles de tarjetas sin auto-cambio
                 document.querySelectorAll('.card-carousel').forEach(function(carousel) {
                     new bootstrap.Carousel(carousel, {
-                        interval: 3000,
+                        interval: false,
                         wrap: true,
                         ride: false
                     });
                 });
             });
             
-            function toggleFavorito(servicioId, btn) {
-                fetch('<?= url('toggle-favorito') ?>&id=' + servicioId)
-                    .then(response => response.json())
-                    .then(data => {
-                        if (data.success) {
-                            const icon = btn.querySelector('i');
-                            if (data.action === 'added') {
-                                icon.className = 'bi bi-heart-fill';
-                                btn.classList.add('favorito-active');
-                            } else {
-                                icon.className = 'bi bi-heart';
-                                btn.classList.remove('favorito-active');
-                            }
-                        }
-                    })
-                    .catch(error => console.error('Error:', error));
-            }
-            
             function eliminarServicio(id) {
                 if (confirm('¿Estás seguro de eliminar este servicio? Esta acción no se puede deshacer.')) {
                     window.location.href = '<?= url('eliminar-servicio') ?>&id=' + id;
+                }
+            }
+            
+            // Función para cargar provincias según departamento
+            function cargarProvincias() {
+                var departamento = document.getElementById('departamento').value;
+                var provinciaSelect = document.getElementById('provincia');
+                var distritoSelect = document.getElementById('distrito');
+                
+                // Limpiar selects
+                provinciaSelect.innerHTML = '<option value="">Selecciona provincia</option>';
+                distritoSelect.innerHTML = '<option value="">Selecciona distrito</option>';
+                
+                if (departamento) {
+                    fetch('?action=get_provincias&departamento=' + encodeURIComponent(departamento))
+                        .then(response => response.json())
+                        .then(data => {
+                            data.forEach(function(provincia) {
+                                var option = document.createElement('option');
+                                option.value = provincia;
+                                option.textContent = provincia;
+                                provinciaSelect.appendChild(option);
+                            });
+                        });
+                }
+            }
+            
+            // Función para cargar distritos según provincia
+            function cargarDistritos() {
+                var departamento = document.getElementById('departamento').value;
+                var provincia = document.getElementById('provincia').value;
+                var distritoSelect = document.getElementById('distrito');
+                
+                distritoSelect.innerHTML = '<option value="">Selecciona distrito</option>';
+                
+                if (departamento && provincia) {
+                    fetch('?action=get_distritos&departamento=' + encodeURIComponent(departamento) + '&provincia=' + encodeURIComponent(provincia))
+                        .then(response => response.json())
+                        .then(data => {
+                            data.forEach(function(distrito) {
+                                var option = document.createElement('option');
+                                option.value = distrito;
+                                option.textContent = distrito;
+                                distritoSelect.appendChild(option);
+                            });
+                        });
                 }
             }
             
@@ -1383,13 +1414,12 @@ function mostrarAlertas() {
     ?>
     <div class="toast-container">
         <?php foreach ($toasts as $toast): ?>
-            <div class="toast-custom <?= $toast['type'] ?> animate-fade">
+            <div class="toast-custom <?= $toast['type'] ?> animate-fade" style="cursor: pointer;" onclick="this.remove()">
                 <div class="d-flex align-items-center">
                     <i class="bi bi-<?= $toast['type'] === 'success' ? 'check-circle' : ($toast['type'] === 'error' ? 'exclamation-circle' : 'info-circle') ?> 
                        fs-5 me-2 <?= $toast['type'] === 'success' ? 'text-success' : ($toast['type'] === 'error' ? 'text-danger' : 'text-info') ?>">
                     </i>
                     <div class="flex-grow-1"><?= sanitize($toast['message']) ?></div>
-                    <button type="button" class="btn-close btn-sm" onclick="this.parentElement.parentElement.remove()"></button>
                 </div>
             </div>
         <?php endforeach; ?>
@@ -1401,7 +1431,7 @@ function mostrarAlertas() {
                 el.style.transform = 'translateX(100%)';
                 setTimeout(() => el.remove(), 300);
             });
-        }, 6000);
+        }, 1500);
     </script>
     <?php
 }
@@ -1458,13 +1488,14 @@ function renderServicioCard($servicio) {
     $tieneMultiples = count($imagenes) > 1;
     $telefono = $servicio['vendedor_telefono'] ?? '';
     $telefonoLimpio = preg_replace('/[^0-9]/', '', $telefono);
-    $esFavorito = isset($_SESSION['user_id']) ? Favorito::isFavorito($_SESSION['user_id'], $servicio['id']) : false;
+    $mensajeWhatsApp = "Hola, vi tu anuncio en Milky Services y quería comunicarme contigo sobre tu servicio: " . $servicio['titulo'];
+    $mensajeCodificado = urlencode($mensajeWhatsApp);
     ?>
     <div class="service-card animate-fade">
         <!-- 40% IMAGEN -->
         <div class="card-img-col">
             <?php if ($tieneMultiples): ?>
-                <div id="carouselCard<?= $servicio['id'] ?>" class="card-carousel carousel slide carousel-fade" data-bs-ride="false">
+                <div id="carouselCard<?= $servicio['id'] ?>" class="card-carousel carousel slide carousel-fade">
                     <div class="carousel-inner">
                         <?php foreach($imagenes as $index => $img): ?>
                             <div class="carousel-item <?= $index === 0 ? 'active' : '' ?>">
@@ -1519,58 +1550,34 @@ function renderServicioCard($servicio) {
                 <div class="price-tag"><?= formatPrice($servicio['precio'], 'PEN') ?></div>
                 
                 <div class="descripcion-corta">
-                    <?= sanitize(substr($servicio['descripcion'], 0, 100)) ?>
-                    <?php if (strlen($servicio['descripcion']) > 100): ?>...<?php endif; ?>
+                    <?= sanitize(substr($servicio['descripcion'], 0, 200)) ?>
+                    <?php if (strlen($servicio['descripcion']) > 200): ?>...<?php endif; ?>
                 </div>
                 
                 <div class="service-meta">
-                    <span class="badge-category">
-                        <i class="bi <?= $servicio['icono'] ?? 'bi-tag' ?>"></i> 
-                        <?= sanitize($servicio['categoria'] ?? '') ?>
+                    <span class="badge-expiracion">
+                        <i class="bi bi-clock"></i> <?= $servicio['tiempo_publicacion'] ?>
                     </span>
                     
-                    <?php if (!empty($servicio['estado'])): ?>
-                        <span class="badge-status <?= $servicio['estado'] ?>">
-                            <?= $servicio['estado'] == 'nuevo' ? 'Nuevo' : 'Usado' ?>
-                        </span>
-                    <?php endif; ?>
-                    
-                    <span class="meta-item"><i class="bi bi-geo-alt"></i> <?= sanitize(substr($servicio['ubicacion'] ?? '', 0, 15)) ?></span>
+                    <span class="meta-item"><i class="bi bi-geo-alt"></i> <?= sanitize($servicio['departamento'] ?? '') ?>, <?= sanitize($servicio['provincia'] ?? '') ?>, <?= sanitize($servicio['distrito'] ?? '') ?></span>
                     <span class="meta-item"><i class="bi bi-eye"></i> <?= $servicio['visitas'] ?? 0 ?></span>
                 </div>
             </div>
             
             <div class="service-footer">
-                <div class="user-info">
-                    <?php if (!empty($servicio['avatar'])): ?>
-                        <img src="<?= $servicio['avatar'] ?>" alt="Avatar">
-                    <?php else: ?>
-                        <i class="bi bi-person-circle"></i>
-                    <?php endif; ?>
-                    <span><?= sanitize(substr($servicio['vendedor'] ?? '', 0, 12)) ?></span>
-                    <span class="text-muted">· <?= timeAgo($servicio['fecha_publicacion']) ?></span>
-                </div>
-                
                 <div class="action-buttons">
                     <?php if (!empty($telefono)): ?>
-                        <a href="https://wa.me/51<?= $telefonoLimpio ?>" class="btn-icon whatsapp" target="_blank" title="WhatsApp">
-                            <i class="bi bi-whatsapp"></i>
+                        <a href="https://wa.me/51<?= $telefonoLimpio ?>?text=<?= $mensajeCodificado ?>" 
+                           class="btn-action btn-whatsapp" target="_blank" title="WhatsApp">
+                            <i class="bi bi-whatsapp"></i> WhatsApp
                         </a>
-                        <a href="tel:<?= $telefono ?>" class="btn-icon phone" title="Llamar">
-                            <i class="bi bi-telephone-fill"></i>
+                        <a href="tel:<?= $telefono ?>" class="btn-action btn-phone" title="Llamar">
+                            <i class="bi bi-telephone-fill"></i> Llamar
                         </a>
                     <?php endif; ?>
                     
-                    <?php if (isset($_SESSION['user_id'])): ?>
-                        <button class="btn-icon <?= $esFavorito ? 'favorito-active' : '' ?>" 
-                                onclick="toggleFavorito(<?= $servicio['id'] ?>, this)" 
-                                title="Favorito">
-                            <i class="bi <?= $esFavorito ? 'bi-heart-fill' : 'bi-heart' ?>"></i>
-                        </button>
-                    <?php endif; ?>
-                    
-                    <a href="<?= url('detalle', ['id' => $servicio['id']]) ?>" class="btn-icon" title="Ver detalle">
-                        <i class="bi bi-chevron-right"></i>
+                    <a href="<?= url('detalle', ['id' => $servicio['id']]) ?>" class="btn-action btn-detail" title="Ver detalle">
+                        <i class="bi bi-eye"></i> Ver
                     </a>
                 </div>
             </div>
@@ -1585,7 +1592,7 @@ function renderServicioCardDetalle($servicio) {
     <div class="card shadow-sm border-0" style="border-radius: var(--border-radius);">
         <div class="card-body p-0">
             <?php if (count($imagenes) > 0): ?>
-                <div id="carouselDetalle" class="carousel slide carousel-fade" data-bs-ride="carousel" data-bs-interval="3000">
+                <div id="carouselDetalle" class="carousel slide carousel-fade" data-bs-ride="carousel" data-bs-interval="2500">
                     <div class="carousel-inner">
                         <?php foreach($imagenes as $index => $img): ?>
                             <div class="carousel-item <?= $index === 0 ? 'active' : '' ?>">
@@ -1628,7 +1635,9 @@ function renderServicioCardDetalle($servicio) {
         <div class="card-footer bg-white">
             <small class="text-muted">
                 <i class="bi bi-eye"></i> <?= $servicio['visitas'] ?? 0 ?> visitas
-                <span class="ms-3"><i class="bi bi-calendar"></i> <?= timeAgo($servicio['fecha_publicacion']) ?></span>
+                <span class="ms-3"><i class="bi bi-calendar"></i> Publicado: <?= timeAgo($servicio['fecha_publicacion']) ?></span>
+                <span class="ms-3"><i class="bi bi-clock"></i> Vigencia: <?= $servicio['tiempo_publicacion'] ?></span>
+                <span class="ms-3"><i class="bi bi-geo-alt"></i> <?= sanitize($servicio['departamento'] ?? '') ?>, <?= sanitize($servicio['provincia'] ?? '') ?>, <?= sanitize($servicio['distrito'] ?? '') ?></span>
             </small>
         </div>
     </div>
@@ -1636,6 +1645,8 @@ function renderServicioCardDetalle($servicio) {
 }
 
 // ==================== INSTALAR BD ====================
+// Se ejecuta en cada request, pero ahora es seguro porque
+// instalarBD() ya no borra las tablas existentes.
 instalarBD();
 
 if (!file_exists(UPLOAD_DIR)) {
@@ -1646,6 +1657,23 @@ if (!file_exists(UPLOAD_DIR)) {
 $action = $_GET['action'] ?? 'home';
 
 switch($action) {
+    // ========== GET PROVINCIAS (AJAX) ==========
+    case 'get_provincias':
+        header('Content-Type: application/json');
+        $departamento = $_GET['departamento'] ?? '';
+        $provincias = getProvinciasPorDepartamento($departamento);
+        echo json_encode($provincias);
+        break;
+    
+    // ========== GET DISTRITOS (AJAX) ==========
+    case 'get_distritos':
+        header('Content-Type: application/json');
+        $departamento = $_GET['departamento'] ?? '';
+        $provincia = $_GET['provincia'] ?? '';
+        $distritos = getDistritosPorProvincia($departamento, $provincia);
+        echo json_encode($distritos);
+        break;
+    
     // ========== HOME ==========
     case 'home':
         mostrarHeader('Inicio');
@@ -1665,7 +1693,7 @@ switch($action) {
             <div class="container">
                 <form class="input-group" method="GET" action="<?= url() ?>">
                     <input class="form-control" type="search" name="buscar" 
-                           placeholder="Buscar por título, ubicación o nombre de usuario..." 
+                           placeholder="Buscar por título, departamento, provincia, distrito o usuario..." 
                            value="<?= sanitize($buscar) ?>"
                            aria-label="Buscar">
                     <button class="btn btn-primary-custom" type="submit">
@@ -1673,7 +1701,7 @@ switch($action) {
                     </button>
                 </form>
                 <div class="search-hint">
-                    <i class="bi bi-info-circle"></i> Busca por: título del servicio, ubicación o nombre del usuario
+                    <i class="bi bi-info-circle"></i> Busca por: título, departamento, provincia, distrito o nombre del usuario
                 </div>
             </div>
         </div>
@@ -1876,7 +1904,10 @@ switch($action) {
             $titulo = sanitize($_POST['titulo'] ?? '');
             $descripcion = sanitize($_POST['descripcion'] ?? '');
             $precio = floatval($_POST['precio'] ?? 0);
-            $ubicacion = sanitize($_POST['ubicacion'] ?? '');
+            $departamento = sanitize($_POST['departamento'] ?? '');
+            $provincia = sanitize($_POST['provincia'] ?? '');
+            $distrito = sanitize($_POST['distrito'] ?? '');
+            $tiempo_publicacion = sanitize($_POST['tiempo_publicacion'] ?? '1 semana');
             $imagen_principal = '';
             
             $errors = [];
@@ -1884,54 +1915,69 @@ switch($action) {
             if (empty($titulo)) $errors[] = "El título es obligatorio";
             if (empty($descripcion)) $errors[] = "La descripción es obligatoria";
             if ($precio <= 0) $errors[] = "El precio debe ser mayor a 0";
-            if (empty($ubicacion)) $errors[] = "La ubicación es obligatoria";
+            if (empty($departamento)) $errors[] = "El departamento es obligatorio";
+            if (empty($provincia)) $errors[] = "La provincia es obligatoria";
+            if (empty($distrito)) $errors[] = "El distrito es obligatorio";
             
-            if (empty($errors) && isset($_FILES['imagen']) && $_FILES['imagen']['error'] === UPLOAD_ERR_OK) {
-                $extension = strtolower(pathinfo($_FILES['imagen']['name'], PATHINFO_EXTENSION));
+            if (empty($errors) && isset($_FILES['imagenes']) && $_FILES['imagenes']['error'][0] === UPLOAD_ERR_OK) {
                 $extensionesPermitidas = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
                 $maxSize = 5 * 1024 * 1024;
+                $imagenes_subidas = [];
                 
-                if (!in_array($extension, $extensionesPermitidas)) {
-                    $errors[] = "Formato de imagen no permitido. Usa JPG, PNG, GIF o WEBP.";
-                } elseif ($_FILES['imagen']['size'] > $maxSize) {
-                    $errors[] = "La imagen no puede superar los 5MB.";
-                } else {
-                    $nombreArchivo = time() . '_' . uniqid() . '.' . $extension;
-                    $ruta = UPLOAD_DIR . $nombreArchivo;
-                    
-                    if (move_uploaded_file($_FILES['imagen']['tmp_name'], $ruta)) {
-                        $imagen_principal = UPLOAD_URL . $nombreArchivo;
-                    } else {
-                        $errors[] = "Error al subir la imagen";
+                foreach ($_FILES['imagenes']['tmp_name'] as $key => $tmp_name) {
+                    if ($_FILES['imagenes']['error'][$key] === UPLOAD_ERR_OK) {
+                        $extension = strtolower(pathinfo($_FILES['imagenes']['name'][$key], PATHINFO_EXTENSION));
+                        if (in_array($extension, $extensionesPermitidas) && $_FILES['imagenes']['size'][$key] <= $maxSize) {
+                            $nombreArchivo = time() . '_' . uniqid() . '_' . $key . '.' . $extension;
+                            $ruta = UPLOAD_DIR . $nombreArchivo;
+                            
+                            if (move_uploaded_file($tmp_name, $ruta)) {
+                                $imagenes_subidas[] = UPLOAD_URL . $nombreArchivo;
+                            }
+                        }
                     }
                 }
+                
+                if (empty($imagenes_subidas)) {
+                    $errors[] = "Debes subir al menos una imagen válida";
+                } else {
+                    $imagen_principal = $imagenes_subidas[0];
+                }
+            } else {
+                $errors[] = "Debes subir al menos una imagen";
             }
             
             if (empty($errors)) {
+                $fecha_expiracion = calcularFechaExpiracion($tiempo_publicacion);
+                
                 $data = [
                     'usuario_id' => $_SESSION['user_id'],
-                    'categoria_id' => 1, // Categoría por defecto
                     'titulo' => $titulo,
                     'descripcion' => $descripcion,
                     'precio' => $precio,
-                    'estado' => 'nuevo',
                     'imagen_principal' => $imagen_principal,
-                    'ubicacion' => $ubicacion
+                    'departamento' => $departamento,
+                    'provincia' => $provincia,
+                    'distrito' => $distrito,
+                    'tiempo_publicacion' => $tiempo_publicacion,
+                    'fecha_expiracion' => $fecha_expiracion
                 ];
                 
                 $stmt = getDB()->prepare("
-                    INSERT INTO servicios (usuario_id, categoria_id, titulo, descripcion, precio, estado, imagen_principal, ubicacion) 
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO servicios (usuario_id, titulo, descripcion, precio, imagen_principal, departamento, provincia, distrito, tiempo_publicacion, fecha_expiracion) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ");
                 $result = $stmt->execute([
                     $data['usuario_id'], 
-                    $data['categoria_id'], 
                     $data['titulo'],
                     $data['descripcion'], 
                     $data['precio'], 
-                    $data['estado'], 
                     $data['imagen_principal'],
-                    $data['ubicacion']
+                    $data['departamento'],
+                    $data['provincia'],
+                    $data['distrito'],
+                    $data['tiempo_publicacion'],
+                    $data['fecha_expiracion']
                 ]);
                 
                 if ($result) {
@@ -1941,28 +1987,16 @@ switch($action) {
                         Servicio::addImage($servicio_id, $imagen_principal, 0);
                     }
                     
-                    if (isset($_FILES['imagenes_adicionales'])) {
-                        $extensionesPermitidas = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
-                        $maxSize = 5 * 1024 * 1024;
+                    // Guardar imágenes adicionales
+                    if (isset($imagenes_subidas) && count($imagenes_subidas) > 1) {
                         $orden = 1;
-                        
-                        foreach ($_FILES['imagenes_adicionales']['tmp_name'] as $key => $tmp_name) {
-                            if ($_FILES['imagenes_adicionales']['error'][$key] === UPLOAD_ERR_OK) {
-                                $extension = strtolower(pathinfo($_FILES['imagenes_adicionales']['name'][$key], PATHINFO_EXTENSION));
-                                if (in_array($extension, $extensionesPermitidas) && $_FILES['imagenes_adicionales']['size'][$key] <= $maxSize) {
-                                    $nombreArchivo = time() . '_' . uniqid() . '_' . $key . '.' . $extension;
-                                    $ruta = UPLOAD_DIR . $nombreArchivo;
-                                    
-                                    if (move_uploaded_file($tmp_name, $ruta)) {
-                                        Servicio::addImage($servicio_id, UPLOAD_URL . $nombreArchivo, $orden);
-                                        $orden++;
-                                    }
-                                }
-                            }
+                        for ($i = 1; $i < count($imagenes_subidas); $i++) {
+                            Servicio::addImage($servicio_id, $imagenes_subidas[$i], $orden);
+                            $orden++;
                         }
                     }
                     
-                    $_SESSION['success'] = "¡Servicio publicado con éxito!";
+                    $_SESSION['success'] = "¡Servicio publicado con éxito! Vigencia: $tiempo_publicacion";
                     redirect('mis-servicios');
                 } else {
                     $_SESSION['error'] = "Error al publicar el servicio. Intenta de nuevo.";
@@ -1972,6 +2006,9 @@ switch($action) {
             }
             redirect('publicar');
         }
+        
+        $departamentos = getDepartamentos();
+        $tiempos = getTiempoPublicacionOptions();
         
         mostrarHeader('Publicar servicio');
         mostrarAlertas();
@@ -2003,11 +2040,38 @@ switch($action) {
                                     </div>
                                 </div>
                                 
+                                <div class="row">
+                                    <div class="col-md-4 mb-3">
+                                        <label class="form-label fw-bold">Departamento *</label>
+                                        <select name="departamento" id="departamento" class="form-select" required onchange="cargarProvincias()">
+                                            <option value="">Selecciona departamento</option>
+                                            <?php foreach($departamentos as $dep): ?>
+                                                <option value="<?= $dep ?>" <?= ($_POST['departamento'] ?? '') == $dep ? 'selected' : '' ?>><?= $dep ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-4 mb-3">
+                                        <label class="form-label fw-bold">Provincia *</label>
+                                        <select name="provincia" id="provincia" class="form-select" required onchange="cargarDistritos()">
+                                            <option value="">Selecciona provincia</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-4 mb-3">
+                                        <label class="form-label fw-bold">Distrito *</label>
+                                        <select name="distrito" id="distrito" class="form-select" required>
+                                            <option value="">Selecciona distrito</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                
                                 <div class="mb-3">
-                                    <label class="form-label fw-bold">Ubicación *</label>
-                                    <input type="text" name="ubicacion" class="form-control" required
-                                           value="<?= sanitize($_POST['ubicacion'] ?? '') ?>"
-                                           placeholder="Ej: Lima, Miraflores, Cusco">
+                                    <label class="form-label fw-bold">Tiempo de publicación *</label>
+                                    <select name="tiempo_publicacion" class="form-select" required>
+                                        <?php foreach($tiempos as $key => $value): ?>
+                                            <option value="<?= $key ?>" <?= ($_POST['tiempo_publicacion'] ?? '') == $key ? 'selected' : '' ?>><?= $value ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                    <small class="text-muted">Tiempo que tu anuncio estará visible (máximo 1 semana)</small>
                                 </div>
                                 
                                 <div class="mb-3">
@@ -2017,15 +2081,9 @@ switch($action) {
                                 </div>
                                 
                                 <div class="mb-3">
-                                    <label class="form-label fw-bold">Imagen principal *</label>
-                                    <input type="file" name="imagen" class="form-control" accept="image/*" required>
-                                    <small class="text-muted">Formatos: JPG, PNG, GIF, WEBP (Máx. 5MB)</small>
-                                </div>
-                                
-                                <div class="mb-3">
-                                    <label class="form-label fw-bold">Imágenes adicionales</label>
-                                    <input type="file" name="imagenes_adicionales[]" class="form-control" accept="image/*" multiple>
-                                    <small class="text-muted">Puedes seleccionar múltiples imágenes (Máx. 5MB cada una)</small>
+                                    <label class="form-label fw-bold">Imágenes del servicio *</label>
+                                    <input type="file" name="imagenes[]" class="form-control" accept="image/*" multiple required>
+                                    <small class="text-muted">Selecciona una o más imágenes (JPG, PNG, GIF, WEBP - Máx. 5MB cada una)</small>
                                 </div>
                                 
                                 <button type="submit" class="btn btn-primary-custom w-100 py-2 fw-bold">
@@ -2084,12 +2142,11 @@ switch($action) {
                                 <a href="<?= url('publicar') ?>" class="list-group-item">
                                     <i class="bi bi-plus-circle"></i> Publicar
                                 </a>
-                                <a href="<?= url('favoritos') ?>" class="list-group-item">
-                                    <i class="bi bi-heart"></i> Favoritos
-                                    <span class="badge bg-secondary float-end" style="background: var(--primary-gradient) !important;"><?= $stats['total_favoritos'] ?></span>
-                                </a>
                                 <a href="<?= url('perfil') ?>" class="list-group-item">
                                     <i class="bi bi-person"></i> Mi perfil
+                                </a>
+                                <a href="<?= url('configuracion') ?>" class="list-group-item">
+                                    <i class="bi bi-gear"></i> Configuración
                                 </a>
                                 <a href="<?= url('logout') ?>" class="list-group-item text-danger">
                                     <i class="bi bi-box-arrow-right"></i> Cerrar sesión
@@ -2108,21 +2165,6 @@ switch($action) {
                                 <a href="<?= url('mis-servicios') ?>" class="btn btn-sm btn-outline-primary-custom mt-2">
                                     Ver todos
                                 </a>
-                            </div>
-                        </div>
-                        <div class="col-md-4">
-                            <div class="stats-card">
-                                <div class="stats-number"><?= $stats['total_favoritos'] ?></div>
-                                <div class="stats-label">Favoritos</div>
-                                <a href="<?= url('favoritos') ?>" class="btn btn-sm btn-outline-primary-custom mt-2">
-                                    Ver todos
-                                </a>
-                            </div>
-                        </div>
-                        <div class="col-md-4">
-                            <div class="stats-card" style="background: var(--primary-gradient); color: white;">
-                                <div class="stats-number" style="-webkit-text-fill-color: white;"><?= count($misServicios) ?></div>
-                                <div class="stats-label" style="color: rgba(255,255,255,0.8);">Publicaciones activas</div>
                             </div>
                         </div>
                     </div>
@@ -2156,11 +2198,13 @@ switch($action) {
                                                 </a>
                                             </div>
                                             <div class="price-tag" style="font-size: 0.9rem;"><?= formatPrice($servicio['precio'], 'PEN') ?></div>
-                                            <div class="descripcion-corta" style="-webkit-line-clamp: 1; font-size: 0.7rem;">
-                                                <?= sanitize(substr($servicio['descripcion'], 0, 50)) ?>
+                                            <div class="descripcion-corta" style="-webkit-line-clamp: 3; font-size: 0.7rem;">
+                                                <?= sanitize(substr($servicio['descripcion'], 0, 150)) ?>
                                             </div>
                                             <div class="service-meta">
-                                                <span class="badge-category"><?= sanitize($servicio['categoria']) ?></span>
+                                                <span class="badge-expiracion">
+                                                    <i class="bi bi-clock"></i> <?= $servicio['tiempo_publicacion'] ?>
+                                                </span>
                                             </div>
                                         </div>
                                     </div>
@@ -2196,9 +2240,12 @@ switch($action) {
             redirect();
         }
         
-        $esFavorito = isset($_SESSION['user_id']) ? Favorito::isFavorito($_SESSION['user_id'], $id) : false;
         $esPropietario = isset($_SESSION['user_id']) && $_SESSION['user_id'] == $servicio['usuario_id'];
         $recientes = Servicio::getRecientes(4, $id);
+        $mensajeWhatsApp = "Hola, vi tu anuncio en Milky Services y quería comunicarme contigo sobre tu servicio: " . $servicio['titulo'];
+        $mensajeCodificado = urlencode($mensajeWhatsApp);
+        $telefono = $servicio['vendedor_telefono'] ?? '';
+        $telefonoLimpio = preg_replace('/[^0-9]/', '', $telefono);
         
         mostrarHeader($servicio['titulo']);
         mostrarAlertas();
@@ -2214,61 +2261,30 @@ switch($action) {
                         <div class="card-body">
                             <div class="d-flex justify-content-between align-items-start">
                                 <div>
-                                    <span class="badge-category" style="background: var(--primary-soft); color: var(--primary-color); padding: 3px 14px; border-radius: 50px; font-size: 0.75rem;">
-                                        <i class="bi <?= $servicio['icono'] ?>"></i> <?= sanitize($servicio['categoria']) ?>
-                                    </span>
                                     <?php if (!empty($servicio['destacado'])): ?>
-                                        <span class="badge" style="background: var(--primary-gradient); font-size: 0.65rem;"><i class="bi bi-star-fill"></i> Destacado</span>
+                                        <span class="badge" style="background: var(--primary-gradient); font-size: 0.75rem;"><i class="bi bi-star-fill"></i> Destacado</span>
                                     <?php endif; ?>
                                 </div>
-                                <?php if (isset($_SESSION['user_id']) && !$esPropietario): ?>
-                                    <button onclick="toggleFavorito(<?= $id ?>, this)" 
-                                            class="btn <?= $esFavorito ? 'btn-danger' : 'btn-outline-danger' ?> btn-sm" 
-                                            id="favorito-btn"
-                                            style="<?= $esFavorito ? 'background:var(--primary-gradient);color:white;border:none;' : '' ?>">
-                                        <i class="bi <?= $esFavorito ? 'bi-heart-fill' : 'bi-heart' ?>"></i>
-                                        <span id="favorito-text"><?= $esFavorito ? 'Favorito' : 'Agregar' ?></span>
-                                    </button>
-                                <?php endif; ?>
                             </div>
                             
                             <h3 class="mt-2" style="font-size: 1.3rem; font-weight: 700;"><?= sanitize($servicio['titulo']) ?></h3>
                             <p class="price-tag display-6" style="font-size: 1.8rem; background: var(--primary-gradient); -webkit-background-clip: text; -webkit-text-fill-color: transparent;"><?= formatPrice($servicio['precio'], 'PEN') ?></p>
                             
-                            <?php if (!empty($servicio['ubicacion'])): ?>
-                                <p style="font-size: 0.9rem;"><i class="bi bi-geo-alt" style="color: var(--primary-color);"></i> <strong>Ubicación:</strong> <?= sanitize($servicio['ubicacion']) ?></p>
-                            <?php endif; ?>
+                            <p style="font-size: 0.9rem;"><i class="bi bi-geo-alt" style="color: var(--primary-color);"></i> <strong>Ubicación:</strong> <?= sanitize($servicio['departamento'] ?? '') ?>, <?= sanitize($servicio['provincia'] ?? '') ?>, <?= sanitize($servicio['distrito'] ?? '') ?></p>
                             
-                            <?php if (!empty($servicio['estado'])): ?>
-                                <span class="badge-status <?= $servicio['estado'] ?>" style="font-size: 0.75rem; padding: 3px 14px;">
-                                    <?= $servicio['estado'] == 'nuevo' ? 'Nuevo' : 'Usado' ?>
-                                </span>
-                            <?php endif; ?>
+                            <p style="font-size: 0.9rem;"><i class="bi bi-clock" style="color: var(--primary-color);"></i> <strong>Vigencia:</strong> <?= $servicio['tiempo_publicacion'] ?></p>
                             
-                            <div class="mt-3 p-3 rounded" style="background: var(--primary-soft);">
-                                <div class="d-flex align-items-center">
-                                    <?php if ($servicio['avatar']): ?>
-                                        <img src="<?= $servicio['avatar'] ?>" class="avatar-circle me-2" alt="Avatar">
-                                    <?php else: ?>
-                                        <i class="bi bi-person-circle fs-3 me-2" style="color: var(--primary-color);"></i>
-                                    <?php endif; ?>
-                                    <div>
-                                        <strong><?= sanitize($servicio['vendedor']) ?></strong>
-                                    </div>
+                            <?php if (!empty($telefono) && !$esPropietario): ?>
+                                <div class="mt-3 d-flex gap-2">
+                                    <a href="tel:<?= $telefono ?>" class="btn btn-success flex-grow-1" style="font-size: 0.9rem; border-radius: 10px; padding: 10px;">
+                                        <i class="bi bi-telephone-fill"></i> Llamar
+                                    </a>
+                                    <a href="https://wa.me/51<?= $telefonoLimpio ?>?text=<?= $mensajeCodificado ?>" 
+                                       class="btn btn-success flex-grow-1" target="_blank" style="font-size: 0.9rem; border-radius: 10px; padding: 10px;">
+                                        <i class="bi bi-whatsapp"></i> WhatsApp
+                                    </a>
                                 </div>
-                                
-                                <?php if (!empty($servicio['vendedor_telefono']) && !$esPropietario): ?>
-                                    <div class="mt-2 d-flex gap-2">
-                                        <a href="tel:<?= $servicio['vendedor_telefono'] ?>" class="btn btn-success flex-grow-1" style="font-size: 0.9rem; border-radius: 10px;">
-                                            <i class="bi bi-telephone-fill"></i> Llamar
-                                        </a>
-                                        <a href="https://wa.me/51<?= preg_replace('/[^0-9]/', '', $servicio['vendedor_telefono']) ?>" 
-                                           class="btn btn-success flex-grow-1" target="_blank" style="font-size: 0.9rem; border-radius: 10px;">
-                                            <i class="bi bi-whatsapp"></i> WhatsApp
-                                        </a>
-                                    </div>
-                                <?php endif; ?>
-                            </div>
+                            <?php endif; ?>
                             
                             <?php if (!empty($servicio['descripcion'])): ?>
                                 <hr>
@@ -2349,30 +2365,24 @@ switch($action) {
                                     </a>
                                 </div>
                                 <div class="price-tag" style="font-size: 1rem;"><?= formatPrice($servicio['precio'], 'PEN') ?></div>
-                                <div class="descripcion-corta" style="-webkit-line-clamp: 1;">
-                                    <?= sanitize(substr($servicio['descripcion'], 0, 80)) ?>
+                                <div class="descripcion-corta" style="-webkit-line-clamp: 3;">
+                                    <?= sanitize(substr($servicio['descripcion'], 0, 150)) ?>
                                 </div>
                                 <div class="service-meta">
-                                    <span class="badge-category"><?= sanitize($servicio['categoria']) ?></span>
-                                    <?php if (!empty($servicio['estado'])): ?>
-                                        <span class="badge-status <?= $servicio['estado'] ?>">
-                                            <?= $servicio['estado'] == 'nuevo' ? 'Nuevo' : 'Usado' ?>
-                                        </span>
-                                    <?php endif; ?>
+                                    <span class="badge-expiracion">
+                                        <i class="bi bi-clock"></i> <?= $servicio['tiempo_publicacion'] ?>
+                                    </span>
                                     <span class="meta-item"><i class="bi bi-eye"></i> <?= $servicio['visitas'] ?? 0 ?></span>
                                 </div>
                                 <div class="service-footer">
-                                    <div class="user-info">
-                                        <span class="text-muted"><i class="bi bi-geo-alt"></i> <?= sanitize(substr($servicio['ubicacion'] ?? '', 0, 15)) ?></span>
-                                    </div>
                                     <div class="action-buttons">
-                                        <a href="<?= url('detalle', ['id' => $servicio['id']]) ?>" class="btn-icon" title="Ver">
-                                            <i class="bi bi-eye"></i>
+                                        <a href="<?= url('detalle', ['id' => $servicio['id']]) ?>" class="btn-action btn-detail" title="Ver">
+                                            <i class="bi bi-eye"></i> Ver
                                         </a>
-                                        <a href="<?= url('editar-servicio', ['id' => $servicio['id']]) ?>" class="btn-icon" title="Editar">
-                                            <i class="bi bi-pencil"></i>
+                                        <a href="<?= url('editar-servicio', ['id' => $servicio['id']]) ?>" class="btn-action" style="background: #f1f3f5; color: #495057;" title="Editar">
+                                            <i class="bi bi-pencil"></i> Editar
                                         </a>
-                                        <button onclick="eliminarServicio(<?= $servicio['id'] ?>)" class="btn-icon" title="Eliminar">
+                                        <button onclick="eliminarServicio(<?= $servicio['id'] ?>)" class="btn-action" style="background: #dc3545; color: white;" title="Eliminar">
                                             <i class="bi bi-trash"></i>
                                         </button>
                                     </div>
@@ -2415,46 +2425,58 @@ switch($action) {
             $titulo = sanitize($_POST['titulo'] ?? '');
             $descripcion = sanitize($_POST['descripcion'] ?? '');
             $precio = floatval($_POST['precio'] ?? 0);
-            $ubicacion = sanitize($_POST['ubicacion'] ?? '');
+            $departamento = sanitize($_POST['departamento'] ?? '');
+            $provincia = sanitize($_POST['provincia'] ?? '');
+            $distrito = sanitize($_POST['distrito'] ?? '');
+            $tiempo_publicacion = sanitize($_POST['tiempo_publicacion'] ?? '1 semana');
             $imagen_principal = $_POST['imagen_actual'] ?? '';
             
             $errors = [];
             if (empty($titulo)) $errors[] = "El título es obligatorio";
             if (empty($descripcion)) $errors[] = "La descripción es obligatoria";
             if ($precio <= 0) $errors[] = "El precio debe ser mayor a 0";
-            if (empty($ubicacion)) $errors[] = "La ubicación es obligatoria";
+            if (empty($departamento)) $errors[] = "El departamento es obligatorio";
+            if (empty($provincia)) $errors[] = "La provincia es obligatoria";
+            if (empty($distrito)) $errors[] = "El distrito es obligatorio";
             
-            if (empty($errors) && isset($_FILES['imagen']) && $_FILES['imagen']['error'] === UPLOAD_ERR_OK) {
-                $extension = strtolower(pathinfo($_FILES['imagen']['name'], PATHINFO_EXTENSION));
+            if (empty($errors) && isset($_FILES['imagenes']) && $_FILES['imagenes']['error'][0] === UPLOAD_ERR_OK) {
                 $extensionesPermitidas = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
                 $maxSize = 5 * 1024 * 1024;
+                $imagenes_subidas = [];
                 
-                if (!in_array($extension, $extensionesPermitidas)) {
-                    $errors[] = "Formato de imagen no permitido";
-                } elseif ($_FILES['imagen']['size'] > $maxSize) {
-                    $errors[] = "La imagen no puede superar los 5MB";
-                } else {
-                    $nombreArchivo = time() . '_' . uniqid() . '.' . $extension;
-                    $ruta = UPLOAD_DIR . $nombreArchivo;
-                    
-                    if (move_uploaded_file($_FILES['imagen']['tmp_name'], $ruta)) {
-                        $imagen_principal = UPLOAD_URL . $nombreArchivo;
-                    } else {
-                        $errors[] = "Error al subir la imagen";
+                foreach ($_FILES['imagenes']['tmp_name'] as $key => $tmp_name) {
+                    if ($_FILES['imagenes']['error'][$key] === UPLOAD_ERR_OK) {
+                        $extension = strtolower(pathinfo($_FILES['imagenes']['name'][$key], PATHINFO_EXTENSION));
+                        if (in_array($extension, $extensionesPermitidas) && $_FILES['imagenes']['size'][$key] <= $maxSize) {
+                            $nombreArchivo = time() . '_' . uniqid() . '_' . $key . '.' . $extension;
+                            $ruta = UPLOAD_DIR . $nombreArchivo;
+                            
+                            if (move_uploaded_file($tmp_name, $ruta)) {
+                                $imagenes_subidas[] = UPLOAD_URL . $nombreArchivo;
+                            }
+                        }
                     }
+                }
+                
+                if (!empty($imagenes_subidas)) {
+                    $imagen_principal = $imagenes_subidas[0];
                 }
             }
             
             if (empty($errors)) {
+                $fecha_expiracion = calcularFechaExpiracion($tiempo_publicacion);
+                
                 $data = [
                     'usuario_id' => $_SESSION['user_id'],
                     'titulo' => $titulo,
                     'descripcion' => $descripcion,
                     'precio' => $precio,
-                    'categoria_id' => $servicio['categoria_id'],
-                    'estado' => $servicio['estado'],
                     'imagen_principal' => $imagen_principal,
-                    'ubicacion' => $ubicacion
+                    'departamento' => $departamento,
+                    'provincia' => $provincia,
+                    'distrito' => $distrito,
+                    'tiempo_publicacion' => $tiempo_publicacion,
+                    'fecha_expiracion' => $fecha_expiracion
                 ];
                 
                 if (Servicio::update($id, $data)) {
@@ -2468,6 +2490,9 @@ switch($action) {
             }
             redirect('editar-servicio', ['id' => $id]);
         }
+        
+        $departamentos = getDepartamentos();
+        $tiempos = getTiempoPublicacionOptions();
         
         mostrarHeader('Editar servicio');
         mostrarAlertas();
@@ -2496,11 +2521,37 @@ switch($action) {
                                     </div>
                                 </div>
                                 
+                                <div class="row">
+                                    <div class="col-md-4 mb-3">
+                                        <label class="form-label fw-bold">Departamento *</label>
+                                        <select name="departamento" id="departamento_edit" class="form-select" required onchange="cargarProvinciasEdit()">
+                                            <option value="">Selecciona departamento</option>
+                                            <?php foreach($departamentos as $dep): ?>
+                                                <option value="<?= $dep ?>" <?= $servicio['departamento'] == $dep ? 'selected' : '' ?>><?= $dep ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-4 mb-3">
+                                        <label class="form-label fw-bold">Provincia *</label>
+                                        <select name="provincia" id="provincia_edit" class="form-select" required onchange="cargarDistritosEdit()">
+                                            <option value="">Selecciona provincia</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-4 mb-3">
+                                        <label class="form-label fw-bold">Distrito *</label>
+                                        <select name="distrito" id="distrito_edit" class="form-select" required>
+                                            <option value="">Selecciona distrito</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                
                                 <div class="mb-3">
-                                    <label class="form-label fw-bold">Ubicación *</label>
-                                    <input type="text" name="ubicacion" class="form-control" required
-                                           value="<?= sanitize($servicio['ubicacion']) ?>"
-                                           placeholder="Ej: Lima, Miraflores, Cusco">
+                                    <label class="form-label fw-bold">Tiempo de publicación *</label>
+                                    <select name="tiempo_publicacion" class="form-select" required>
+                                        <?php foreach($tiempos as $key => $value): ?>
+                                            <option value="<?= $key ?>" <?= $servicio['tiempo_publicacion'] == $key ? 'selected' : '' ?>><?= $value ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
                                 </div>
                                 
                                 <div class="mb-3">
@@ -2517,8 +2568,8 @@ switch($action) {
                                         </div>
                                     <?php endif; ?>
                                     <input type="hidden" name="imagen_actual" value="<?= $servicio['imagen_principal'] ?>">
-                                    <input type="file" name="imagen" class="form-control" accept="image/*">
-                                    <small class="text-muted">Deja vacío para mantener la imagen actual</small>
+                                    <input type="file" name="imagenes[]" class="form-control" accept="image/*" multiple>
+                                    <small class="text-muted">Deja vacío para mantener las imágenes actuales</small>
                                 </div>
                                 
                                 <div class="d-grid gap-2">
@@ -2535,6 +2586,64 @@ switch($action) {
                 </div>
             </div>
         </div>
+        
+        <script>
+            function cargarProvinciasEdit() {
+                var departamento = document.getElementById('departamento_edit').value;
+                var provinciaSelect = document.getElementById('provincia_edit');
+                var distritoSelect = document.getElementById('distrito_edit');
+                
+                provinciaSelect.innerHTML = '<option value="">Selecciona provincia</option>';
+                distritoSelect.innerHTML = '<option value="">Selecciona distrito</option>';
+                
+                if (departamento) {
+                    fetch('?action=get_provincias&departamento=' + encodeURIComponent(departamento))
+                        .then(response => response.json())
+                        .then(data => {
+                            data.forEach(function(provincia) {
+                                var option = document.createElement('option');
+                                option.value = provincia;
+                                option.textContent = provincia;
+                                if (provincia === '<?= $servicio['provincia'] ?>') {
+                                    option.selected = true;
+                                }
+                                provinciaSelect.appendChild(option);
+                            });
+                            // Cargar distritos después de cargar provincias
+                            cargarDistritosEdit();
+                        });
+                }
+            }
+            
+            function cargarDistritosEdit() {
+                var departamento = document.getElementById('departamento_edit').value;
+                var provincia = document.getElementById('provincia_edit').value;
+                var distritoSelect = document.getElementById('distrito_edit');
+                
+                distritoSelect.innerHTML = '<option value="">Selecciona distrito</option>';
+                
+                if (departamento && provincia) {
+                    fetch('?action=get_distritos&departamento=' + encodeURIComponent(departamento) + '&provincia=' + encodeURIComponent(provincia))
+                        .then(response => response.json())
+                        .then(data => {
+                            data.forEach(function(distrito) {
+                                var option = document.createElement('option');
+                                option.value = distrito;
+                                option.textContent = distrito;
+                                if (distrito === '<?= $servicio['distrito'] ?>') {
+                                    option.selected = true;
+                                }
+                                distritoSelect.appendChild(option);
+                            });
+                        });
+                }
+            }
+            
+            // Cargar provincias y distritos al cargar la página de edición
+            document.addEventListener('DOMContentLoaded', function() {
+                cargarProvinciasEdit();
+            });
+        </script>
         <?php
         mostrarFooter();
         break;
@@ -2552,79 +2661,6 @@ switch($action) {
             $_SESSION['error'] = "No se pudo eliminar el servicio";
         }
         redirect('mis-servicios');
-        break;
-    
-    // ========== FAVORITOS ==========
-    case 'favoritos':
-        if (!isset($_SESSION['user_id'])) {
-            $_SESSION['error'] = "Debes iniciar sesión";
-            redirect('login');
-        }
-        
-        mostrarHeader('Mis favoritos');
-        mostrarAlertas();
-        $favoritos = Favorito::getByUser($_SESSION['user_id']);
-        ?>
-        <div class="container">
-            <h4 class="section-title"><i class="bi bi-heart" style="color: var(--primary-color);"></i> Mis favoritos</h4>
-            <p class="text-muted small"><?= count($favoritos) ?> servicios guardados</p>
-            
-            <?php if (count($favoritos) > 0): ?>
-                <div class="services-grid">
-                    <?php foreach($favoritos as $servicio): ?>
-                        <div class="service-card" style="height: 180px;">
-                            <div class="card-img-col" style="width: 40%; min-width: 40%;">
-                                <?php if ($servicio['imagen_principal']): ?>
-                                    <img src="<?= $servicio['imagen_principal'] ?>" 
-                                         alt="<?= sanitize($servicio['titulo']) ?>">
-                                <?php else: ?>
-                                    <div class="img-placeholder" style="font-size: 2rem;">
-                                        <i class="bi bi-image"></i>
-                                    </div>
-                                <?php endif; ?>
-                                <span class="badge-destacado" style="background: var(--primary-gradient);">
-                                    <i class="bi bi-heart-fill"></i>
-                                </span>
-                            </div>
-                            <div class="card-body-col">
-                                <div class="card-title">
-                                    <a href="<?= url('detalle', ['id' => $servicio['id']]) ?>">
-                                        <?= sanitize($servicio['titulo']) ?>
-                                    </a>
-                                </div>
-                                <div class="price-tag" style="font-size: 1rem;"><?= formatPrice($servicio['precio'], 'PEN') ?></div>
-                                <div class="descripcion-corta" style="-webkit-line-clamp: 1;">
-                                    <?= sanitize(substr($servicio['descripcion'], 0, 80)) ?>
-                                </div>
-                                <div class="service-meta">
-                                    <span><i class="bi bi-person"></i> <?= sanitize(substr($servicio['vendedor'] ?? '', 0, 12)) ?></span>
-                                    <span class="meta-item"><i class="bi bi-geo-alt"></i> <?= sanitize(substr($servicio['ubicacion'] ?? '', 0, 12)) ?></span>
-                                </div>
-                                <div class="service-footer">
-                                    <div></div>
-                                    <div class="action-buttons">
-                                        <a href="<?= url('detalle', ['id' => $servicio['id']]) ?>" class="btn-icon" title="Ver detalle">
-                                            <i class="bi bi-eye"></i>
-                                        </a>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    <?php endforeach; ?>
-                </div>
-            <?php else: ?>
-                <div class="text-center py-5">
-                    <i class="bi bi-heart" style="font-size: 3.5rem; color: #dee2e6;"></i>
-                    <h5 class="text-muted mt-3">No tienes favoritos</h5>
-                    <p class="text-muted small">Explora servicios y guarda tus favoritos</p>
-                    <a href="<?= url() ?>" class="btn btn-primary-custom">
-                        <i class="bi bi-search"></i> Explorar servicios
-                    </a>
-                </div>
-            <?php endif; ?>
-        </div>
-        <?php
-        mostrarFooter();
         break;
     
     // ========== PERFIL ==========
@@ -2725,7 +2761,7 @@ switch($action) {
                                 <div class="mb-3">
                                     <label class="form-label fw-bold">Email</label>
                                     <input type="email" class="form-control" value="<?= sanitize($usuario['email']) ?>" disabled>
-                                    <small class="text-muted">No se puede cambiar el email</small>
+                                    <small class="text-muted">Cambia tu email en Configuración</small>
                                 </div>
                                 <div class="mb-3">
                                     <label class="form-label fw-bold">Teléfono *</label>
@@ -2746,16 +2782,184 @@ switch($action) {
         mostrarFooter();
         break;
     
-    // ========== TOGGLE FAVORITO (AJAX) ==========
-    case 'toggle-favorito':
-        if (isset($_SESSION['user_id'])) {
-            $servicio_id = intval($_GET['id'] ?? 0);
-            if ($servicio_id) {
-                $result = Favorito::toggle($_SESSION['user_id'], $servicio_id);
-                header('Content-Type: application/json');
-                echo json_encode(['success' => true, 'action' => $result]);
-            }
+    // ========== CONFIGURACIÓN ==========
+    case 'configuracion':
+        if (!isset($_SESSION['user_id'])) {
+            $_SESSION['error'] = "Debes iniciar sesión";
+            redirect('login');
         }
+        
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $action = $_POST['action'] ?? '';
+            
+            if ($action === 'cambiar_email') {
+                $email = filter_var(trim($_POST['email'] ?? ''), FILTER_SANITIZE_EMAIL);
+                $password = $_POST['password'] ?? '';
+                
+                $errors = [];
+                if (empty($email)) $errors[] = "El email es obligatorio";
+                if (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errors[] = "Email inválido";
+                if (empty($password)) $errors[] = "Debes ingresar tu contraseña actual";
+                
+                $usuario = User::findById($_SESSION['user_id']);
+                if (!password_verify($password, $usuario['password_hash'])) {
+                    $errors[] = "Contraseña incorrecta";
+                }
+                
+                $existing = User::findByEmail($email);
+                if ($existing && $existing['id'] != $_SESSION['user_id']) {
+                    $errors[] = "Este email ya está registrado por otro usuario";
+                }
+                
+                if (empty($errors)) {
+                    if (User::updateEmail($_SESSION['user_id'], $email)) {
+                        $_SESSION['user_email'] = $email;
+                        $_SESSION['success'] = "Email actualizado correctamente";
+                    } else {
+                        $_SESSION['error'] = "Error al actualizar el email";
+                    }
+                } else {
+                    $_SESSION['error'] = implode('<br>', $errors);
+                }
+            } elseif ($action === 'cambiar_password') {
+                $password_actual = $_POST['password_actual'] ?? '';
+                $password_nueva = $_POST['password_nueva'] ?? '';
+                $password_confirm = $_POST['password_confirm'] ?? '';
+                
+                $errors = [];
+                if (empty($password_actual)) $errors[] = "Debes ingresar tu contraseña actual";
+                if (strlen($password_nueva) < 6) $errors[] = "La nueva contraseña debe tener al menos 6 caracteres";
+                if ($password_nueva !== $password_confirm) $errors[] = "Las contraseñas no coinciden";
+                
+                $usuario = User::findById($_SESSION['user_id']);
+                if (!password_verify($password_actual, $usuario['password_hash'])) {
+                    $errors[] = "Contraseña actual incorrecta";
+                }
+                
+                if (empty($errors)) {
+                    if (User::updatePassword($_SESSION['user_id'], $password_nueva)) {
+                        $_SESSION['success'] = "Contraseña actualizada correctamente";
+                    } else {
+                        $_SESSION['error'] = "Error al actualizar la contraseña";
+                    }
+                } else {
+                    $_SESSION['error'] = implode('<br>', $errors);
+                }
+            }
+            redirect('configuracion');
+        }
+        
+        $usuario = User::findById($_SESSION['user_id']);
+        mostrarHeader('Configuración');
+        mostrarAlertas();
+        ?>
+        <div class="container">
+            <div class="row">
+                <div class="col-md-3">
+                    <div class="card shadow-sm border-0" style="border-radius: var(--border-radius);">
+                        <div class="card-body sidebar-menu">
+                            <div class="text-center mb-4">
+                                <?php if ($usuario['avatar']): ?>
+                                    <img src="<?= $usuario['avatar'] ?>" class="avatar-large mb-2" alt="Avatar">
+                                <?php else: ?>
+                                    <div style="width: 100px; height: 100px; border-radius: 50%; background: var(--primary-soft); 
+                                                display: inline-flex; align-items: center; justify-content: center; margin: 0 auto;">
+                                        <i class="bi bi-person" style="font-size: 3.5rem; color: var(--primary-color);"></i>
+                                    </div>
+                                <?php endif; ?>
+                                <h6 class="mt-2"><?= sanitize($usuario['nombre']) ?></h6>
+                                <small class="text-muted"><?= sanitize($usuario['email']) ?></small>
+                            </div>
+                            <hr>
+                            <div class="list-group list-group-flush">
+                                <a href="<?= url('dashboard') ?>" class="list-group-item">
+                                    <i class="bi bi-speedometer2"></i> Panel
+                                </a>
+                                <a href="<?= url('mis-servicios') ?>" class="list-group-item">
+                                    <i class="bi bi-list-ul"></i> Mis servicios
+                                </a>
+                                <a href="<?= url('publicar') ?>" class="list-group-item">
+                                    <i class="bi bi-plus-circle"></i> Publicar
+                                </a>
+                                <a href="<?= url('perfil') ?>" class="list-group-item">
+                                    <i class="bi bi-person"></i> Mi perfil
+                                </a>
+                                <a href="<?= url('configuracion') ?>" class="list-group-item active">
+                                    <i class="bi bi-gear"></i> Configuración
+                                </a>
+                                <a href="<?= url('logout') ?>" class="list-group-item text-danger">
+                                    <i class="bi bi-box-arrow-right"></i> Cerrar sesión
+                                </a>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="col-md-9">
+                    <div class="row g-4">
+                        <div class="col-md-6">
+                            <div class="card shadow-sm border-0 animate-fade" style="border-radius: var(--border-radius);">
+                                <div class="card-header bg-white border-0">
+                                    <h5 class="mb-0"><i class="bi bi-envelope" style="color: var(--primary-color);"></i> Cambiar Email</h5>
+                                </div>
+                                <div class="card-body">
+                                    <form method="POST" action="<?= url('configuracion') ?>">
+                                        <input type="hidden" name="action" value="cambiar_email">
+                                        <div class="mb-3">
+                                            <label class="form-label fw-bold">Nuevo Email</label>
+                                            <input type="email" name="email" class="form-control" required 
+                                                   value="<?= sanitize($usuario['email']) ?>"
+                                                   placeholder="nuevo@email.com">
+                                        </div>
+                                        <div class="mb-3">
+                                            <label class="form-label fw-bold">Contraseña actual</label>
+                                            <input type="password" name="password" class="form-control" required 
+                                                   placeholder="Ingresa tu contraseña actual">
+                                        </div>
+                                        <button type="submit" class="btn btn-primary-custom w-100">
+                                            <i class="bi bi-save"></i> Actualizar Email
+                                        </button>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="col-md-6">
+                            <div class="card shadow-sm border-0 animate-fade" style="border-radius: var(--border-radius);">
+                                <div class="card-header bg-white border-0">
+                                    <h5 class="mb-0"><i class="bi bi-key" style="color: var(--primary-color);"></i> Cambiar Contraseña</h5>
+                                </div>
+                                <div class="card-body">
+                                    <form method="POST" action="<?= url('configuracion') ?>">
+                                        <input type="hidden" name="action" value="cambiar_password">
+                                        <div class="mb-3">
+                                            <label class="form-label fw-bold">Contraseña actual</label>
+                                            <input type="password" name="password_actual" class="form-control" required 
+                                                   placeholder="Ingresa tu contraseña actual">
+                                        </div>
+                                        <div class="mb-3">
+                                            <label class="form-label fw-bold">Nueva contraseña</label>
+                                            <input type="password" name="password_nueva" class="form-control" required minlength="6"
+                                                   placeholder="Mínimo 6 caracteres">
+                                        </div>
+                                        <div class="mb-3">
+                                            <label class="form-label fw-bold">Confirmar nueva contraseña</label>
+                                            <input type="password" name="password_confirm" class="form-control" required
+                                                   placeholder="Repite la nueva contraseña">
+                                        </div>
+                                        <button type="submit" class="btn btn-primary-custom w-100">
+                                            <i class="bi bi-save"></i> Actualizar Contraseña
+                                        </button>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <?php
+        mostrarFooter();
         break;
     
     // ========== ERROR 404 ==========
